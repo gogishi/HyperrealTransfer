@@ -6,8 +6,9 @@ package hyperreal_transfer where
   version := v!"0.1.0"
   keywords := #["math"]
   leanOptions :=
-  #[⟨`pp.unicode.fun, true⟩, ⟨`relaxedAutoImplicit, false⟩, ⟨`weak.linter.mathlibStandardSet, true⟩,
+  #[⟨`pp.unicode.fun, true⟩, ⟨`relaxedAutoImplicit, false⟩,
     ⟨`maxSynthPendingDepth, 3⟩]
+
 
 require "leanprover-community" / mathlib @ git "v4.34.0"
 

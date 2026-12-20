@@ -1,5 +1,4 @@
 import Mathlib.ModelTheory.Ultraproducts
-import Mathlib.ModelTheory.ElementaryMaps
 import Mathlib.Analysis.Real.Hyperreal
 
 set_option linter.style.header false
