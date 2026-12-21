@@ -1,200 +1,464 @@
-import Mathlib.ModelTheory.Ultraproducts
+/-
+Copyright (c) 2026 Lean FRO, LLC. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+Authors: [Your Name]
+-/
 import Mathlib.Analysis.Real.Hyperreal
-
-set_option linter.style.header false
+import HyperrealTransfer.Germ
 
 /-!
-# Принцип переноса (теорема Лося) для гипердействительных чисел
+# The Transfer Principle for Hyperreal Numbers
 
-Минималистичная и самодостаточная база (Шень, «Теории и модели», § 5.7, с. 210–212):
-1. Мост между `Filter.Germ (hyperfilter ℕ) ℝ` и ультрастепенью
-(`germStructure`, `germ_realize_sentence`).
-2. Полная сигнатура `FullRealLang` на `ℝ` и `ℝ*` и принцип переноса (`transfer_sentence`).
-3. Нестандартные расширения множеств (`hyperSet`) и функций (`hyperExt`).
-4. Чистые комбинаторы переноса (`transfer_forall₁`, `transfer_forall_exists`,
- `transfer_imp₁`, `transfer_iff₁`).
+This file defines the complete first-order language `Hyperreal.FullLanguage` containing symbols for
+all `n`-ary functions and relations on `ℝ`, endows `ℝ*` with the corresponding ultraproduct
+structure, and proves the Transfer Principle (`Hyperreal.transfer_sentence`, `Hyperreal.transfer_all`,
+`Hyperreal.transfer_all_ex`, and convenience wrappers for 1- and 2-variable transfer).
+
+Sequence and ultrafilter definitions (`ofSeq`, `hyperfilter`, `Germ`) are strictly encapsulated
+within this module so downstream files work purely via the Transfer Principle (with
+`open scoped Hyperreal`).
+
+## Main definitions
+
+* `Hyperreal.FullLanguage`: The full first-order language of `ℝ` with symbols for all `n`-ary
+  functions and relations.
+* `Hyperreal.hyperSet`: The nonstandard extension `^*M : Set ℝ*` of a subset `M : Set ℝ`.
+* `Hyperreal.hyperExt`: The nonstandard extension `^*f : ℝ* → ℝ*` of a function `f : ℝ → ℝ`.
+* `Hyperreal.hyperRel`: The `n`-ary nonstandard extension of a relation `(Fin n → ℝ) → Prop`.
+* `Hyperreal.hyperFun`: The `n`-ary nonstandard extension of a function `(Fin n → ℝ) → ℝ`.
+
+## Main statements
+
+* `Hyperreal.transfer_sentence`: A sentence in `FullLanguage` holds in `ℝ*` iff it holds in `ℝ`.
+* `Hyperreal.transfer_all`: Universal transfer for arbitrary `n`-ary predicates on `ℝ`.
+* `Hyperreal.transfer_all_ex`: `∀∃`-transfer for arbitrary `(n + 1)`-ary relations on `ℝ`.
+* `Hyperreal.transfer_forall₁`, `Hyperreal.transfer_forall_exists`,
+  `Hyperreal.transfer_forall_imp_exists`, `Hyperreal.transfer_pos_exists`:
+  Specialized transfer helpers for unary and binary predicates.
 -/
 
-open FirstOrder Language Filter
-
-namespace FirstOrder.Language
-
-section GermUltraproduct
-
-variable {α : Type*} (U : Ultrafilter α) (M : Type*)
-
-/-- Каноническая биекция между ростками фильтра и ультрастепенью по ультрафильтру. -/
-def germEquivProduct : Germ (U : Filter α) M ≃ (U : Filter α).Product (fun _ => M) :=
-  Quotient.congrRight fun _ _ => Iff.rfl
-
-/-- Перенос структуры первого порядка языка `L` с `M` на `Germ U M` через ультрастепень. -/
-@[instance_reducible]
-def germStructure (L : Language) [L.Structure M] : L.Structure (Germ (U : Filter α) M) where
-  funMap f v := (germEquivProduct U M).symm (Structure.funMap f (germEquivProduct U M ∘ v))
-  RelMap R v := Structure.RelMap R (germEquivProduct U M ∘ v)
-
-/-- Канонический изоморфизм `L`-структур между `Germ U M` и
-ультрастепенью `U.Product (fun _ => M)`. -/
-def germIsoProduct (L : Language) [L.Structure M] :
-    letI := germStructure U M L
-    Germ (U : Filter α) M ≃[L] (U : Filter α).Product (fun _ => M) :=
-  letI := germStructure U M L
-  { toEquiv := germEquivProduct U M
-    map_fun' := fun _ _ => (germEquivProduct U M).apply_symm_apply _
-    map_rel' := fun _ _ => Iff.rfl }
-
-/-- **Теорема Лося** для замкнутых формул (предложений) на `Germ U M`. -/
-theorem germ_realize_sentence [Nonempty M] (L : Language) [L.Structure M] (φ : L.Sentence) :
-    letI := germStructure U M L
-    Germ (U : Filter α) M ⊨ φ ↔ M ⊨ φ := by
-  let := germStructure U M L
-  rw [StrongHomClass.realize_sentence (germIsoProduct U M L), Ultraproduct.sentence_realize]
-  exact eventually_const
-
-/-- Совместимость унарной операции `funMap` на ростках с поточечным поднятием `Germ.map`. -/
-lemma germ_funMap_unary (L : Language) [L.Structure M] (f : L.Functions 1) (g : M → M)
-    (hg : ∀ x : M, Structure.funMap f ![x] = g x) (x : Germ (U : Filter α) M) :
-    letI := germStructure U M L
-    Structure.funMap f ![x] = Germ.map g x := by
-  let := germStructure U M L
-  induction x using Quotient.inductionOn with
-  | h a =>
-    refine Germ.coe_eq.mpr (Eventually.of_forall fun i => ?_)
-    dsimp [germStructure, germEquivProduct, Germ.map]
-    rw [← hg (a i)]
-    exact congr_arg (Structure.funMap f) (funext fun j => by fin_cases j; rfl)
-
-end GermUltraproduct
-
-end FirstOrder.Language
+open Filter FirstOrder Language
 
 namespace Hyperreal
 
-open FirstOrder Language
+/-! ### Complete first-order signature on `ℝ` and `ℝ*` -/
 
-/-! ### Полная сигнатура первого порядка на `ℝ` и `ℝ*` (Шень, с. 210–211) -/
-
-/-- Полный язык первого порядка вещественной прямой:
-содержит символы для всех `n`-арных функций и `n`-арных отношений на `ℝ`. -/
-def FullRealLang : Language where
+/-- The complete first-order language of the real line, containing a function symbol for every
+`n`-ary function `(Fin n → ℝ) → ℝ` and a relation symbol for every `n`-ary relation
+`(Fin n → ℝ) → Prop`. -/
+def FullLanguage : Language where
   Functions n := (Fin n → ℝ) → ℝ
   Relations n := (Fin n → ℝ) → Prop
 
-instance : FullRealLang.Structure ℝ where
+scoped instance : FullLanguage.Structure ℝ where
   funMap f v := f v
   RelMap R v := R v
 
-noncomputable instance : FullRealLang.Structure ℝ* :=
-  germStructure (hyperfilter ℕ) ℝ FullRealLang
+noncomputable scoped instance : FullLanguage.Structure ℝ* :=
+  germStructure (hyperfilter ℕ) ℝ FullLanguage
 
-/-- **Принцип переноса** для предложений языка `FullRealLang` между `ℝ` и `ℝ*`. -/
-theorem transfer_sentence (φ : FullRealLang.Sentence) : ℝ* ⊨ φ ↔ ℝ ⊨ φ :=
-  germ_realize_sentence (hyperfilter ℕ) ℝ FullRealLang φ
+/-- **The Transfer Principle** for sentences in `FullLanguage` between `ℝ` and `ℝ*`. -/
+theorem transfer_sentence (φ : FullLanguage.Sentence) : ℝ* ⊨ φ ↔ ℝ ⊨ φ :=
+  germ_realize_sentence (hyperfilter ℕ) ℝ FullLanguage φ
 
-lemma transfer_of_real {φ : FullRealLang.Sentence} (h : ℝ ⊨ φ) : ℝ* ⊨ φ :=
+/-- Forward direction of `Hyperreal.transfer_sentence`: sentences true in `ℝ` hold in `ℝ*`. -/
+lemma transfer_of_real {φ : FullLanguage.Sentence} (h : ℝ ⊨ φ) : ℝ* ⊨ φ :=
   (transfer_sentence φ).mpr h
 
-/-! ### Нестандартные расширения множеств (`^*M`) и функций (`^*f`) -/
+/-! ### Nonstandard extensions of sets and unary functions -/
 
-abbrev setRel (M : Set ℝ) : FullRealLang.Relations 1 := fun v => v 0 ∈ M
-abbrev unaryFun (f : ℝ → ℝ) : FullRealLang.Functions 1 := fun v => f (v 0)
+/-- Abbreviation viewing a subset `M : Set ℝ` as a unary relation symbol in `FullLanguage`. -/
+abbrev setRel (M : Set ℝ) : FullLanguage.Relations 1 := fun v => v 0 ∈ M
 
-/-- Нестандартное расширение `^*M` множества `M ⊆ ℝ` (Шень, с. 211–212). -/
+/-- Abbreviation viewing a function `f : ℝ → ℝ` as a unary function symbol in `FullLanguage`. -/
+abbrev unaryFun (f : ℝ → ℝ) : FullLanguage.Functions 1 := fun v => f (v 0)
+
+/-- The nonstandard extension `^*M` of a subset `M : Set ℝ`. -/
 noncomputable def hyperSet (M : Set ℝ) : Set ℝ* :=
-  {x : ℝ* | Structure.RelMap (L := FullRealLang) (n := 1) (setRel M) ![x]}
+  {x : ℝ* | Structure.RelMap (L := FullLanguage) (n := 1) (setRel M) ![x]}
 
-/-- Нестандартное расширение `^*f : ℝ* → ℝ*` функции `f : ℝ → ℝ` (Шень, с. 211–213). -/
+/-- The nonstandard extension `^*f : ℝ* → ℝ*` of a function `f : ℝ → ℝ`. -/
 noncomputable def hyperExt (f : ℝ → ℝ) (x : ℝ*) : ℝ* :=
-  Structure.funMap (L := FullRealLang) (n := 1) (unaryFun f) ![x]
+  Structure.funMap (L := FullLanguage) (n := 1) (unaryFun f) ![x]
 
 @[simp]
 lemma mem_hyperSet_iff (M : Set ℝ) (x : ℝ*) :
-    x ∈ hyperSet M ↔ Structure.RelMap (L := FullRealLang) (n := 1) (setRel M) ![x] :=
+    x ∈ hyperSet M ↔ Structure.RelMap (L := FullLanguage) (n := 1) (setRel M) ![x] :=
   Iff.rfl
 
+/-- Characterization of `hyperExt` in terms of `Filter.Germ.map`. -/
 lemma hyperExt_eq_map (f : ℝ → ℝ) (x : ℝ*) : hyperExt f x = Germ.map f x :=
-  germ_funMap_unary (hyperfilter ℕ) ℝ FullRealLang (unaryFun f) f (fun _ => rfl) x
+  germ_funMap_unary (hyperfilter ℕ) ℝ FullLanguage (unaryFun f) f (fun _ => rfl) x
 
 @[simp]
 lemma hyperExt_coe (f : ℝ → ℝ) (c : ℝ) : hyperExt f (c : ℝ*) = (f c : ℝ*) := by
   rw [hyperExt_eq_map]; rfl
 
-/-! ### Вспомогательные леммы и тактика раскрытия `Realize` -/
+/-! ### `n`-ary extensions of relations and functions -/
 
-lemma realize_boundedFormula₂ {L : Language} {M : Type*} [L.Structure M]
-    {α : Type*} {n : ℕ} (R : L.Relations 2) (t₁ t₂ : L.Term (α ⊕ Fin n))
-    (v : α → M) (xs : Fin n → M) :
-    (Relations.boundedFormula₂ R t₁ t₂).Realize v xs ↔
-      Structure.RelMap R ![t₁.realize (Sum.elim v xs), t₂.realize (Sum.elim v xs)] := by
-  simp only [Relations.boundedFormula₂, BoundedFormula.realize_rel]
-  refine iff_of_eq (congr_arg (Structure.RelMap R) ?_)
-  ext i; fin_cases i <;> rfl
+/-- The `n`-ary nonstandard extension of a relation `R : (Fin n → ℝ) → Prop`. -/
+noncomputable def hyperRel {n : ℕ} (R : (Fin n → ℝ) → Prop) (v : Fin n → ℝ*) : Prop :=
+  Structure.RelMap (L := FullLanguage) (n := n) R v
 
-lemma realize_funMap₁ {L : Language} {M : Type*} [L.Structure M]
-    (f : L.Functions 1) (v : Fin 1 → M) :
-    Structure.funMap f v = Structure.funMap f ![v 0] :=
-  congr_arg (Structure.funMap f) (funext fun i => by fin_cases i; rfl)
+/-- The `n`-ary nonstandard extension of a function `f : (Fin n → ℝ) → ℝ`. -/
+noncomputable def hyperFun {n : ℕ} (f : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) : ℝ* :=
+  Structure.funMap (L := FullLanguage) (n := n) f v
 
-lemma snoc_fin2_zero {α : Type*} (v : Fin 1 → α) (x : α) :
-    @Fin.snoc 1 (fun _ => α) v x (0 : Fin 2) = v 0 := rfl
+private lemma hyperRel_ofSeq {n : ℕ} (R : (Fin n → ℝ) → Prop) (a : Fin n → ℕ → ℝ) :
+    hyperRel R (fun i => ofSeq (a i)) ↔ ∀ᶠ k in hyperfilter ℕ, R (fun i => a i k) := by
+  dsimp [hyperRel, germStructure, germEquivProduct, Structure.RelMap]
+  change Quotient.lift _ _ (Quotient.finChoice fun i => Quotient.mk _ (a i)) ↔ _
+  rw [Quotient.finChoice_eq]
+  rfl
 
-lemma snoc_fin2_one {α : Type*} (v : Fin 1 → α) (x : α) :
-    @Fin.snoc 1 (fun _ => α) v x (1 : Fin 2) = x := rfl
+private lemma hyperFun_ofSeq {n : ℕ} (f : (Fin n → ℝ) → ℝ) (a : Fin n → ℕ → ℝ) :
+    hyperFun f (fun i => ofSeq (a i)) = ofSeq (fun k => f (fun i => a i k)) := by
+  dsimp [hyperFun, germStructure, germEquivProduct, Structure.funMap]
+  change (Quotient.congrRight _).symm
+    (Quotient.map _ _ (Quotient.finChoice fun i => Quotient.mk _ (a i))) = _
+  rw [Quotient.finChoice_eq]
+  rfl
 
-lemma snoc_fin1_zero {α : Type*} (v : Fin 0 → α) (x : α) :
-    @Fin.snoc 0 (fun _ => α) v x (0 : Fin 1) = x := rfl
+/-! ### Homomorphism properties of `hyperRel` and `hyperFun` -/
 
-macro "unfold_realize" loc:(ppSpace Lean.Parser.Tactic.location)? : tactic =>
-  `(tactic| simp only [Sentence.Realize, Formula.Realize, BoundedFormula.realize_all,
-    BoundedFormula.realize_iff, BoundedFormula.realize_ex, BoundedFormula.realize_inf,
-    BoundedFormula.realize_imp, BoundedFormula.realize_sup, BoundedFormula.realize_not,
-    Relations.boundedFormula₁, Hyperreal.realize_boundedFormula₂,
-    BoundedFormula.realize_rel, BoundedFormula.realize_bdEqual,
-    Term.realize_func, Hyperreal.realize_funMap₁, Term.realize_var, Function.comp_apply,
-    Sum.elim_inl, Sum.elim_inr,
-    Matrix.cons_val_zero, Matrix.cons_val_one, Matrix.head_cons,
-    Hyperreal.snoc_fin2_zero, Hyperreal.snoc_fin2_one, Hyperreal.snoc_fin1_zero] $(loc)?)
+section Homomorphism
 
-/-! ### Готовые комбинаторы принципа переноса -/
+variable {n : ℕ}
 
-/-- Перенос унарного всеобщего утверждения `∀ x : ℝ, P x` на `ℝ*`. -/
+private lemma exists_seq_tuple (v : Fin n → ℝ*) :
+    ∃ a : Fin n → ℕ → ℝ, v = fun i => ofSeq (a i) := by
+  choose a ha using fun i => ofSeq_surjective (v i)
+  exact ⟨a, funext fun i => (ha i).symm⟩
+
+/-! #### Logical connectives -/
+
+@[simp] lemma hyperRel_and (P Q : (Fin n → ℝ) → Prop) (v : Fin n → ℝ*) :
+    hyperRel (fun x => P x ∧ Q x) v ↔ hyperRel P v ∧ hyperRel Q v := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperRel_ofSeq, Filter.eventually_and]
+
+@[simp] lemma hyperRel_or (P Q : (Fin n → ℝ) → Prop) (v : Fin n → ℝ*) :
+    hyperRel (fun x => P x ∨ Q x) v ↔ hyperRel P v ∨ hyperRel Q v := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperRel_ofSeq]
+  exact (hyperfilter ℕ).eventually_or
+
+@[simp] lemma hyperRel_not (P : (Fin n → ℝ) → Prop) (v : Fin n → ℝ*) :
+    hyperRel (fun x => ¬ P x) v ↔ ¬ hyperRel P v := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperRel_ofSeq]
+  exact (hyperfilter ℕ).compl_mem_iff_notMem
+
+@[simp] lemma hyperRel_imp (P Q : (Fin n → ℝ) → Prop) (v : Fin n → ℝ*) :
+    hyperRel (fun x => P x → Q x) v ↔ (hyperRel P v → hyperRel Q v) := by
+  simp only [imp_iff_not_or, hyperRel_or, hyperRel_not]
+
+@[simp] lemma hyperRel_iff (P Q : (Fin n → ℝ) → Prop) (v : Fin n → ℝ*) :
+    hyperRel (fun x => P x ↔ Q x) v ↔ (hyperRel P v ↔ hyperRel Q v) := by
+  simp only [iff_def, hyperRel_and, hyperRel_imp]
+
+/-! #### Order and equality -/
+
+@[simp] lemma hyperRel_lt (f g : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperRel (fun x => f x < g x) v ↔ hyperFun f v < hyperFun g v := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperRel_ofSeq, hyperFun_ofSeq]
+  exact ofSeq_lt_ofSeq.symm
+
+@[simp] lemma hyperRel_le (f g : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperRel (fun x => f x ≤ g x) v ↔ hyperFun f v ≤ hyperFun g v := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperRel_ofSeq, hyperFun_ofSeq]
+  exact ofSeq_le_ofSeq.symm
+
+@[simp] lemma hyperRel_eq (f g : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperRel (fun x => f x = g x) v ↔ hyperFun f v = hyperFun g v := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperRel_ofSeq, hyperFun_ofSeq]
+  exact Germ.coe_eq.symm
+
+/-! #### Projections, constants, and arithmetic -/
+
+@[simp] lemma hyperFun_proj (i : Fin n) (v : Fin n → ℝ*) :
+    hyperFun (fun x => x i) v = v i := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq]
+
+@[simp] lemma hyperFun_const (c : ℝ) (v : Fin n → ℝ*) :
+    hyperFun (fun _ => c) v = (c : ℝ*) := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq]; rfl
+
+@[simp] lemma hyperFun_add (f g : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperFun (fun x => f x + g x) v = hyperFun f v + hyperFun g v := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq]; rfl
+
+@[simp] lemma hyperFun_sub (f g : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperFun (fun x => f x - g x) v = hyperFun f v - hyperFun g v := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq]; rfl
+
+@[simp] lemma hyperFun_mul (f g : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperFun (fun x => f x * g x) v = hyperFun f v * hyperFun g v := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq]; rfl
+
+@[simp] lemma hyperFun_div (f g : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperFun (fun x => f x / g x) v = hyperFun f v / hyperFun g v := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq]; rfl
+
+@[simp] lemma hyperFun_neg (f : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperFun (fun x => -f x) v = -hyperFun f v := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq]; rfl
+
+@[simp] lemma hyperFun_inv (f : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperFun (fun x => (f x)⁻¹) v = (hyperFun f v)⁻¹ := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq]; rfl
+
+@[simp] lemma hyperFun_pow (f : (Fin n → ℝ) → ℝ) (k : ℕ) (v : Fin n → ℝ*) :
+    hyperFun (fun x => f x ^ k) v = hyperFun f v ^ k := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq]; rfl
+
+@[simp] lemma hyperFun_abs (f : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperFun (fun x => |f x|) v = |hyperFun f v| := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq]; rfl
+
+@[simp] lemma hyperFun_max (f g : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperFun (fun x => max (f x) (g x)) v = max (hyperFun f v) (hyperFun g v) := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq]; rfl
+
+@[simp] lemma hyperFun_min (f g : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperFun (fun x => min (f x) (g x)) v = min (hyperFun f v) (hyperFun g v) := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq]; rfl
+
+/-! #### Set membership and unary function application -/
+
+@[simp] lemma hyperRel_mem (M : Set ℝ) (f : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperRel (fun x => f x ∈ M) v ↔ hyperFun f v ∈ hyperSet M := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperRel_ofSeq, hyperFun_ofSeq]
+  rfl
+
+@[simp] lemma hyperFun_comp (g : ℝ → ℝ) (f : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperFun (fun x => g (f x)) v = hyperExt g (hyperFun f v) := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq, hyperExt_eq_map]
+  rfl
+
+end Homomorphism
+
+/-! ### Transfer simplification tactic -/
+
+/-- Simplifies `hyperRel` and `hyperFun` homomorphism expressions along with tuple projections. -/
+syntax "simp_transfer" (Lean.Parser.Tactic.location)? : tactic
+
+macro_rules
+  | `(tactic| simp_transfer $[$loc]?) =>
+    `(tactic| simp only [hyperRel_and, hyperRel_or, hyperRel_not, hyperRel_imp, hyperRel_iff,
+      hyperRel_lt, hyperRel_le, hyperRel_eq, hyperRel_mem, hyperFun_proj, hyperFun_const,
+      hyperFun_add, hyperFun_sub, hyperFun_mul, hyperFun_div, hyperFun_neg, hyperFun_inv,
+      hyperFun_pow, hyperFun_abs, hyperFun_max, hyperFun_min, hyperFun_comp, hyperExt_coe,
+      Matrix.cons_val_zero, Matrix.cons_val_one, Matrix.cons_val_two,
+      Matrix.tail_cons, Matrix.vecHead] $[$loc]?)
+
+/-! ### General transfer principles for `n`-ary formulas -/
+
+section GeneralTransfer
+
+/-- Universal closure of a bounded formula with `n` free variables. -/
+private def closeAll : ∀ {n : ℕ}, FullLanguage.BoundedFormula Empty n → FullLanguage.Sentence
+  | 0, φ => φ
+  | _ + 1, φ => closeAll (∀' φ)
+
+private lemma realize_closeAll {M : Type*} [FullLanguage.Structure M] :
+    ∀ {n : ℕ} (φ : FullLanguage.BoundedFormula Empty n),
+      (M ⊨ closeAll φ) ↔ ∀ v : Fin n → M, φ.Realize Empty.elim v
+  | 0, φ => by
+    simp only [closeAll, Sentence.Realize, Formula.Realize]
+    exact ⟨fun h v => by convert h, fun h => by convert h Fin.elim0⟩
+  | n + 1, φ => by
+    simp only [closeAll]
+    rw [realize_closeAll (∀' φ)]
+    refine ⟨fun h v => ?_, fun h v => BoundedFormula.realize_all.mpr fun x => h (Fin.snoc v x)⟩
+    have := h (Fin.init v)
+    rw [BoundedFormula.realize_all] at this
+    convert this (v (Fin.last n))
+    exact (Fin.snoc_init_self v).symm
+
+/-- Atomic `n`-ary relation formula `R(&0, ..., &(n-1))` in `FullLanguage`. -/
+private def relAtom {n : ℕ} (R : (Fin n → ℝ) → Prop) : FullLanguage.BoundedFormula Empty n :=
+  BoundedFormula.rel (R : FullLanguage.Relations n) (fun i => Term.var (Sum.inr i))
+
+private lemma realize_relAtom {M : Type*} [FullLanguage.Structure M] {n : ℕ}
+    (R : (Fin n → ℝ) → Prop) (v : Fin n → M) :
+    (relAtom R).Realize Empty.elim v ↔ Structure.RelMap (L := FullLanguage) R v := by
+  dsimp [relAtom, BoundedFormula.realize_rel]
+  rfl
+
+/-- **Universal Transfer Principle (`∀`)**: Any `n`-ary property `P` that holds for all tuples in
+`ℝ` holds in `hyperRel P v` for any tuple `v : Fin n → ℝ*`. -/
+theorem transfer_all {n : ℕ} (P : (Fin n → ℝ) → Prop)
+    (h : ∀ v : Fin n → ℝ, P v) (v : Fin n → ℝ*) :
+    hyperRel P v := by
+  have hR : ℝ ⊨ closeAll (relAtom P) := by
+    rw [realize_closeAll]
+    intro u
+    rw [realize_relAtom]
+    exact h u
+  have hStar := transfer_of_real hR
+  rw [realize_closeAll] at hStar
+  exact (realize_relAtom P v).mp (hStar v)
+
+/-- **Universal-Existential Transfer Principle (`∀∃`)**: If `∀ v : Fin n → ℝ, ∃ y : ℝ, R v y`,
+then for any `v : Fin n → ℝ*`, there exists `y : ℝ*` such that
+`hyperRel (fun w => R (Fin.init w) (w (Fin.last n))) (Fin.snoc v y)`. -/
+theorem transfer_all_ex {n : ℕ} (R : (Fin n → ℝ) → ℝ → Prop)
+    (h : ∀ v : Fin n → ℝ, ∃ y : ℝ, R v y) (v : Fin n → ℝ*) :
+    ∃ y : ℝ*, hyperRel (fun w : Fin (n + 1) → ℝ => R (Fin.init w) (w (Fin.last n)))
+      (Fin.snoc v y) := by
+  let R' : (Fin (n + 1) → ℝ) → Prop := fun w => R (Fin.init w) (w (Fin.last n))
+  have hR : ℝ ⊨ closeAll (∃' relAtom R') := by
+    rw [realize_closeAll]
+    intro u
+    rw [BoundedFormula.realize_ex]
+    obtain ⟨y, hy⟩ := h u
+    refine ⟨y, (realize_relAtom R' (Fin.snoc u y)).mpr ?_⟩
+    dsimp [R', Structure.RelMap]
+    simpa only [Fin.init_snoc, Fin.snoc_last] using hy
+  have hStar := transfer_of_real hR
+  rw [realize_closeAll] at hStar
+  have hv := hStar v
+  rw [BoundedFormula.realize_ex] at hv
+  obtain ⟨y, hy⟩ := hv
+  exact ⟨y, (realize_relAtom R' (Fin.snoc v y)).mp hy⟩
+
+/-- Two-quantifier variant of `transfer_all_ex` (`∀∃∃`). -/
+theorem transfer_all_ex₂ {n : ℕ} (R : (Fin n → ℝ) → ℝ → ℝ → Prop)
+    (h : ∀ v : Fin n → ℝ, ∃ y z : ℝ, R v y z) (v : Fin n → ℝ*) :
+    ∃ y z : ℝ*, hyperRel
+      (fun w : Fin (n + 2) → ℝ =>
+        R (Fin.init (Fin.init w)) (w (Fin.last n).castSucc) (w (Fin.last (n + 1))))
+      (Fin.snoc (Fin.snoc v y) z) := by
+  let R' : (Fin (n + 2) → ℝ) → Prop :=
+    fun w => R (Fin.init (Fin.init w)) (w (Fin.last n).castSucc) (w (Fin.last (n + 1)))
+  have hR : ℝ ⊨ closeAll (∃' ∃' relAtom R') := by
+    rw [realize_closeAll]
+    intro u
+    rw [BoundedFormula.realize_ex]
+    obtain ⟨y, z, hyz⟩ := h u
+    refine ⟨y, BoundedFormula.realize_ex.mpr
+      ⟨z, (realize_relAtom R' (Fin.snoc (Fin.snoc u y) z)).mpr ?_⟩⟩
+    dsimp [R', Structure.RelMap]
+    simpa only [Fin.init_snoc, Fin.snoc_castSucc, Fin.snoc_last] using hyz
+  have hStar := transfer_of_real hR
+  rw [realize_closeAll] at hStar
+  have hv := hStar v
+  rw [BoundedFormula.realize_ex] at hv
+  obtain ⟨y, hy⟩ := hv
+  rw [BoundedFormula.realize_ex] at hy
+  obtain ⟨z, hz⟩ := hy
+  exact ⟨y, z, (realize_relAtom R' (Fin.snoc (Fin.snoc v y) z)).mp hz⟩
+
+end GeneralTransfer
+
+/-! ### Specialized transfer helpers for low-arity formulas -/
+
+section SpecializedTransfer
+
+/-- Universal transfer for unary predicates on `ℝ`. -/
 theorem transfer_forall₁ (P : ℝ → Prop) (h : ∀ x : ℝ, P x) (x : ℝ*) :
-    Structure.RelMap (L := FullRealLang) (n := 1) (fun v => P (v 0)) ![x] := by
-  let R : FullRealLang.Relations 1 := fun v => P (v 0)
-  have hs : ℝ ⊨ ∀' Relations.boundedFormula₁ R &0 := by
-    unfold_realize; exact h
-  have hs' := transfer_of_real hs
-  unfold_realize at hs'
-  exact hs' x
+    hyperRel (fun v : Fin 1 → ℝ => P (v 0)) ![x] :=
+  transfer_all (fun v : Fin 1 → ℝ => P (v 0)) (fun v => h (v 0)) ![x]
 
-/-- Перенос утверждения вида `∀ x : ℝ, ∃ y : ℝ, P x y` на `ℝ*`. -/
-theorem transfer_forall_exists (P : ℝ → ℝ → Prop) (h : ∀ x : ℝ, ∃ y : ℝ, P x y) (x : ℝ*) :
-    ∃ y : ℝ*, Structure.RelMap (L := FullRealLang) (n := 2) (fun v => P (v 0) (v 1)) ![x, y] := by
-  let R : FullRealLang.Relations 2 := fun v => P (v 0) (v 1)
-  have hs : ℝ ⊨ ∀' ∃' Relations.boundedFormula₂ R &0 &1 := by
-    unfold_realize; exact h
-  have hs' := transfer_of_real hs
-  unfold_realize at hs'
-  exact hs' x
+/-- Universal-existential transfer for binary relations on `ℝ`. -/
+theorem transfer_forall_exists (R : ℝ → ℝ → Prop) (h : ∀ x : ℝ, ∃ y : ℝ, R x y) (x : ℝ*) :
+    ∃ y : ℝ*, hyperRel (fun w : Fin 2 → ℝ => R (w 0) (w 1)) ![x, y] := by
+  obtain ⟨y, hy⟩ := transfer_all_ex (fun v : Fin 1 → ℝ => fun y => R (v 0) y)
+    (fun v => h (v 0)) ![x]
+  have hvec : Fin.snoc ![x] y = ![x, y] := funext fun i => by fin_cases i <;> rfl
+  rw [hvec] at hy
+  exact ⟨y, hy⟩
 
-/-- Перенос унарной импликации `∀ x : ℝ, P x → Q x` на `ℝ*`. -/
-theorem transfer_imp₁ (P Q : ℝ → Prop) (h : ∀ x : ℝ, P x → Q x) (x : ℝ*) :
-    Structure.RelMap (L := FullRealLang) (n := 1) (fun v => P (v 0)) ![x] →
-      Structure.RelMap (L := FullRealLang) (n := 1) (fun v => Q (v 0)) ![x] := by
-  let RP : FullRealLang.Relations 1 := fun v => P (v 0)
-  let RQ : FullRealLang.Relations 1 := fun v => Q (v 0)
-  have hs : ℝ ⊨ ∀' (Relations.boundedFormula₁ RP &0 ⟹
-      Relations.boundedFormula₁ RQ &0) := by
-    unfold_realize; exact h
-  have hs' := transfer_of_real hs
-  unfold_realize at hs'
-  exact hs' x
+/-- Universal-existential transfer with two existential witnesses (`∀ x, ∃ y z, R x y z`). -/
+theorem transfer_forall_exists₂ (R : ℝ → ℝ → ℝ → Prop)
+    (h : ∀ x : ℝ, ∃ y z : ℝ, R x y z) (x : ℝ*) :
+    ∃ y z : ℝ*, hyperRel (fun w : Fin 3 → ℝ => R (w 0) (w 1) (w 2)) ![x, y, z] := by
+  obtain ⟨y, z, hyz⟩ := transfer_all_ex₂ (fun v : Fin 1 → ℝ => fun y z => R (v 0) y z)
+    (fun v => h (v 0)) ![x]
+  have hvec : Fin.snoc (Fin.snoc ![x] y) z = ![x, y, z] :=
+    funext fun i => by fin_cases i <;> rfl
+  rw [hvec] at hyz
+  exact ⟨y, z, hyz⟩
 
-/-- Перенос унарной эквивалентности `∀ x : ℝ, P x ↔ Q x` на `ℝ*`. -/
-theorem transfer_iff₁ (P Q : ℝ → Prop) (h : ∀ x : ℝ, P x ↔ Q x) (x : ℝ*) :
-    Structure.RelMap (L := FullRealLang) (n := 1) (fun v => P (v 0)) ![x] ↔
-      Structure.RelMap (L := FullRealLang) (n := 1) (fun v => Q (v 0)) ![x] :=
-  ⟨transfer_imp₁ P Q (fun u => (h u).mp) x,
-   transfer_imp₁ Q P (fun u => (h u).mpr) x⟩
+private lemma hyperRel_comp_unary {n : ℕ} (P : ℝ → Prop) (f : (Fin n → ℝ) → ℝ) (v : Fin n → ℝ*) :
+    hyperRel (fun x => P (f x)) v ↔ hyperRel (fun u : Fin 1 → ℝ => P (u 0)) ![hyperFun f v] := by
+  rcases exists_seq_tuple v with ⟨a, rfl⟩
+  simp only [hyperFun_ofSeq]
+  set b : ℕ → ℝ := fun k => f (fun i => a i k)
+  have h1 : (![ofSeq b] : Fin 1 → ℝ*) = fun j => ofSeq (![b] j) :=
+    funext fun j => by fin_cases j; rfl
+  rw [h1, hyperRel_ofSeq, hyperRel_ofSeq]
+  simp only [Matrix.cons_val_zero]
+  rfl
+
+/-- Conditional universal-existential transfer (`∀ x, P x → ∃ y, R x y`): given `x : ℝ*`
+satisfying `hyperRel (fun v => P (v 0)) ![x]`, produces `y : ℝ*` satisfying
+`hyperRel (fun w => R (w 0) (w 1)) ![x, y]`. -/
+theorem transfer_forall_imp_exists (P : ℝ → Prop) (R : ℝ → ℝ → Prop)
+    (h : ∀ x : ℝ, P x → ∃ y : ℝ, R x y) (x : ℝ*)
+    (hx : hyperRel (fun v : Fin 1 → ℝ => P (v 0)) ![x]) :
+    ∃ y : ℝ*, hyperRel (fun w : Fin 2 → ℝ => R (w 0) (w 1)) ![x, y] := by
+  have hex : ∀ u : ℝ, ∃ y : ℝ, P u → R u y := fun u => by
+    by_cases hu : P u
+    · obtain ⟨y, hy⟩ := h u hu
+      exact ⟨y, fun _ => hy⟩
+    · exact ⟨0, fun h0 => False.elim (hu h0)⟩
+  obtain ⟨y, hy⟩ := transfer_forall_exists (fun u y => P u → R u y) hex x
+  simp_transfer at hy
+  rw [hyperRel_comp_unary] at hy
+  simp_transfer at hy
+  exact ⟨y, hy hx⟩
+
+/-- Two-variable conditional universal-existential transfer (`∀ x, P x → ∃ y z, R x y z`). -/
+theorem transfer_forall_imp_exists₂ (P : ℝ → Prop) (R : ℝ → ℝ → ℝ → Prop)
+    (h : ∀ x : ℝ, P x → ∃ y z : ℝ, R x y z) (x : ℝ*)
+    (hx : hyperRel (fun v : Fin 1 → ℝ => P (v 0)) ![x]) :
+    ∃ y z : ℝ*, hyperRel (fun w : Fin 3 → ℝ => R (w 0) (w 1) (w 2)) ![x, y, z] := by
+  have hex : ∀ u : ℝ, ∃ y z : ℝ, P u → R u y z := fun u => by
+    by_cases hu : P u
+    · obtain ⟨y, z, hyz⟩ := h u hu
+      exact ⟨y, z, fun _ => hyz⟩
+    · exact ⟨0, 0, fun h0 => False.elim (hu h0)⟩
+  obtain ⟨y, z, hyz⟩ := transfer_forall_exists₂ (fun u y z => P u → R u y z) hex x
+  simp_transfer at hyz
+  rw [hyperRel_comp_unary] at hyz
+  simp_transfer at hyz
+  exact ⟨y, z, hyz hx⟩
+
+/-- Pure nonstandard instantiation at `ε`: from `∀ δ > 0, ∃ u, P δ u`, produces a hyperreal
+witness `x : ℝ*` satisfying `hyperRel (fun w : Fin 2 → ℝ => P (w 0) (w 1)) ![ε, x]`. -/
+theorem transfer_pos_exists (P : ℝ → ℝ → Prop) (h : ∀ δ : ℝ, 0 < δ → ∃ u : ℝ, P δ u) :
+    ∃ x : ℝ*, hyperRel (fun w : Fin 2 → ℝ => P (w 0) (w 1)) ![ε, x] :=
+  transfer_forall_imp_exists (fun δ => 0 < δ) P h ε
+    (by simp_transfer; exact epsilon_pos)
+
+/-- Two-variable pure nonstandard instantiation at `ε`: from `∀ δ > 0, ∃ u v, P δ u v`,
+produces hyperreal witnesses `x y : ℝ*` satisfying
+`hyperRel (fun w : Fin 3 → ℝ => P (w 0) (w 1) (w 2)) ![ε, x, y]`. -/
+theorem transfer_pos_exists₂ (P : ℝ → ℝ → ℝ → Prop)
+    (h : ∀ δ : ℝ, 0 < δ → ∃ u v : ℝ, P δ u v) :
+    ∃ x y : ℝ*, hyperRel (fun w : Fin 3 → ℝ => P (w 0) (w 1) (w 2)) ![ε, x, y] :=
+  transfer_forall_imp_exists₂ (fun δ => 0 < δ) P h ε
+    (by simp_transfer; exact epsilon_pos)
+
+end SpecializedTransfer
 
 end Hyperreal
