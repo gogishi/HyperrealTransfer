@@ -1,120 +1,104 @@
-# HyperrealTransfer: Принцип переноса и нестандартный анализ $\mathbb{R}^*$ в Lean 4
+# HyperrealTransfer: The Transfer Principle and Nonstandard Analysis over $\mathbb{R}^*$ in Lean 4
 
-Формальная верификация принципа переноса (теоремы Лося) для полного односортного языка вещественной прямой `FullRealLang` и формализация теорем нестандартного анализа из **§ 5.7** учебника Н. К. Верещагина и А. Шеня (*«Лекции по математической логике и теории алгоритмов. Часть 2. Языки и исчисления»*, МЦНМО) на языке **Lean 4** с использованием `mathlib4`.
+Formal verification of the Transfer Principle (Łoś's theorem) for the complete single-sorted first-order language of the real line (`Hyperreal.FullLanguage`) and formalization of foundational nonstandard analysis theorems (following Robinson [2] and Vereshchagin–Shen, *Lectures on Mathematical Logic and the Theory of Algorithms, Part 2*, § 5.7) in **Lean 4** with `mathlib4`.
 
-Проект компилируется без `sorry` и предупреждений линтера, опираясь только на стандартные аксиомы классической математики (`propext`, `Classical.choice`, `Quot.sound`).
+The project compiles with zero `sorry`s and zero linter warnings, relying solely on standard classical axioms (`propext`, `Classical.choice`, `Quot.sound`).
 
 ---
 
-## 1. Постановка задачи
+## 1. Motivation & Goal
 
-В `mathlib4` поле гипердействительных чисел $\mathbb{R}^*$ (`Mathlib.Analysis.Real.Hyperreal`, построенное через ростки последовательностей по неглавному ультрафильтру `Filter.Germ (hyperfilter ℕ) ℝ`) и общая теория ультрапроизведений моделей первого порядка (`Mathlib.ModelTheory.Ultraproducts`, теорема Лося) реализованы независимо. В исходном файле `Hyperreal.lean` сформулирована открытая задача (`TODO`):
+In `mathlib4`, the hyperreal field $\mathbb{R}^*$ (`Mathlib.Analysis.Real.Hyperreal`, constructed via sequence germs along a non-principal ultrafilter `Filter.Germ (hyperfilter ℕ) ℝ`) and the general model theory of ultraproducts (`Mathlib.ModelTheory.Ultraproducts`, Łoś's theorem) are developed independently. `Mathlib/Analysis/Real/Hyperreal.lean` explicitly leaves the following open `TODO`:
 
 > *Use Łoś's Theorem `FirstOrder.Language.Ultraproduct.sentence_realize` to formalize the transfer principle on `Hyperreal`.*
 
-**Цель работы:** связать `Filter.Germ` с `FirstOrder.Language.Ultraproduct`, определить полный язык первого порядка `FullRealLang` на $\mathbb{R}$ и $\mathbb{R}^*$ и формализовать основные критерии и теоремы анализа из § 5.7 книги Верещагина и Шеня.
+**Goal:** Bridge `Filter.Germ` and `FirstOrder.Language.Ultraproduct`, define the complete first-order language `FullLanguage` on $\mathbb{R}$ and $\mathbb{R}^*$, encapsulate all sequence-level and ultrafilter definitions inside the transfer kernel, and prove classical real analysis theorems purely via the Transfer Principle.
 
 ---
 
-## 2. Эволюция архитектуры проекта
+## 2. Architecture & Module Overview
 
-Проект прошёл через пять последовательных версий — от прототипа для упорядоченных колец к двухмодульной системе:
+The library is organized into three strictly layered modules:
 
-1. **Язык упорядоченных колец (`orderedRingLang`):**
-   * Построен первый мост между `Filter.Germ (hyperfilter ℕ) ℝ` и `(hyperfilter ℕ).Product (fun _ => ℝ)` для сигнатуры `(+, *, -, 0, 1, <)`.
-   * Доказаны `transfer_sentence`, `transfer_formula` и перенос отсутствия наибольшего элемента ($\forall x\, \exists y\, (x < y)$).
-2. **Полиморфный мост и $\aleph_1$-насыщенность (`Saturation.lean`):**
-   * Связка `Germ` и `Product` обобщена на произвольный ультрафильтр `U : Ultrafilter α`, носитель `M` и язык `L : Language`.
-   * Через диагональную конструкцию по коконечным хвостам $[N, \infty) \in \text{hyperfilter }\mathbb{N}$ доказана счётная ($\omega_1$) насыщенность поля $\mathbb{R}^*$.
-3. **Полный язык `FullRealLang` и нисходящий каркас (`Applications.lean` $\to$ `Shen.lean`):**
-   * Чтобы не передавать язык `L` и локальные `letI`-инстансы в каждую лемму, введён односортный язык `FullRealLang` со всеми $n$-арными функциями и отношениями на $\mathbb{R}$ (Шень, с. 210–211).
-   * Построен каркас § 5.7 методом «сверху вниз»: сначала доказаны верхние теоремы анализа (Теоремы 91, 90, 89 и теорема Гейне — Кантора) через спецификации базовых критериев, временно оставленных как `sorry`.
-4. **Закрытие всех `sorry` (`HyperrealTransfer.lean`):**
-   * Доказаны все промежуточные леммы и критерии (Теоремы 79, 83, 86, 87, 88, Задача 193, перенос разбиения отрезка). На этом этапе файл вырос до ~780 строк из-за повторяющихся оценок вида $\frac{C}{n+1} < r$ и неиспользуемых комбинаторов.
-5. **Финальная реорганизация (`Transfer.lean` + `Shen.lean`):**
-   * Удалён неиспользуемый код (лишние бинарные комбинаторы, дублирующие `@[simp]`-леммы, `elementaryEmbedding`).
-   * Повторяющийся перенос условий $\forall \delta > 0\, \exists u\, P(\delta, u)$ в бесконечно малое $\delta = \varepsilon$ вынесен в общую лемму `transfer_pos_exists`.
+### 2.1. `HyperrealTransfer/Germ.lean` — Isomorphism between `Filter.Germ` and `Ultraproduct`
+A general model-theoretic bridge for an arbitrary carrier type `M`, ultrafilter `U : Ultrafilter α`, and first-order language `L : Language`:
 
----
+* `FirstOrder.Language.germEquivProduct` & `germIsoProduct`: Canonical equivalence and `L`-isomorphism `Germ (U : Filter α) M ≃[L] (U : Filter α).Product (fun _ => M)`.
+* `FirstOrder.Language.germStructure`: Induced `L`-structure on `Germ U M` transferred from `M`.
+* `FirstOrder.Language.germ_realize_sentence`: **Łoś's theorem** for closed sentences in `Germ U M`.
+* `FirstOrder.Language.germ_funMap_unary`: Compatibility of unary function symbol interpretation with `Filter.Germ.map`.
 
-## 3. Структура проекта
+### 2.2. `HyperrealTransfer/Transfer.lean` — Complete Language `FullLanguage` and the Transfer Principle
+The core nonstandard extension $\mathbb{R} \hookrightarrow \mathbb{R}^*$, completely encapsulating `ofSeq`, `hyperfilter ℕ`, and `Germ`:
 
-### 3.1. `HyperrealTransfer/Transfer.lean` — Принцип переноса и `FullRealLang` (~185 строк, 0 `sorry`)
-Логический фундамент проекта (Шень, § 5.7, с. 210–212):
+* **Language & Nonstandard Extensions:**
+  * `Hyperreal.FullLanguage`: Single-sorted signature containing a symbol for every $n$-ary function `(Fin n → ℝ) → ℝ` and every $n$-ary relation `(Fin n → ℝ) → Prop`, with `Structure` instances on `ℝ` and `ℝ*`.
+  * `Hyperreal.transfer_sentence` & `transfer_of_real`: The Transfer Principle for closed sentences between `ℝ` and `ℝ*`.
+  * `Hyperreal.hyperSet` (${}^*M$), `hyperExt` ($^*f$), `hyperRel`, and `hyperFun`: Nonstandard extensions of subsets, unary functions, and arbitrary $n$-ary relations and functions.
+* **Homomorphism Lemmas & Automation:**
+  * `@[simp]` lemmas commuting `hyperRel` and `hyperFun` with logical connectives (`∧`, `∨`, `¬`, `→`, `↔`), order and equality (`<`, `≤`, `=`), arithmetic operations (`+`, `-`, `*`, `/`, `⁻¹`, `^`, `|·|`, `max`, `min`), set membership, and function composition.
+  * The **`simp_transfer`** tactic macro, automatically simplifying transferred predicates and `Fin n` tuple projections.
+* **Formula Transfer Principles:**
+  * General arbitrary-arity principles: `transfer_all` ($\forall$), `transfer_all_ex` ($\forall\exists$), and `transfer_all_ex₂` ($\forall\exists\exists$).
+  * Specialized 1- and 2-variable helpers: `transfer_forall₁`, `transfer_forall_exists`, `transfer_forall_exists₂`, `transfer_forall_imp_exists`, `transfer_forall_imp_exists₂`, and direct infinitesimal instantiation at $\varepsilon$: `transfer_pos_exists` and `transfer_pos_exists₂`.
 
-* **Связь `Germ` и `Ultraproduct`:**
-  * `germEquivProduct` и `germIsoProduct` — каноническая биекция и изоморфизм $L$-структур `Germ (U : Filter α) M ≃[L] (U : Filter α).Product (fun _ => M)`.
-  * `germStructure` — перенос структуры языка $L$ с $M$ на `Germ U M`.
-  * `germ_realize_sentence` — теорема Лося для замкнутых предложений.
-  * `germ_funMap_unary` — согласование унарных функциональных символов с `Germ.map`.
-* **Полный язык `FullRealLang` и расширения:**
-  * `FullRealLang` — односортная сигнатура со всеми $n$-арными функциями `(Fin n → ℝ) → ℝ` и отношениями `(Fin n → ℝ) → Prop`, с инстансами на `ℝ` и `ℝ*`.
-  * `transfer_sentence` и `transfer_of_real` — принцип переноса между `ℝ` и `ℝ*`.
-  * `hyperSet (M : Set ℝ)` ($^*M$) и `hyperExt (f : ℝ → ℝ)` ($^*f$) — нестандартные расширения множеств и функций, определённые через `Structure.RelMap` и `Structure.funMap`.
-* **Комбинаторы переноса и автоматизация:**
-  * Макрос `unfold_realize` для раскрытия семантики `Realize`.
-  * Комбинаторы `transfer_forall₁`, `transfer_forall_exists`, `transfer_imp₁` и `transfer_iff₁`.
+### 2.3. `HyperrealTransfer/Topology.lean` — Nonstandard Real Analysis
+Formal proofs of topological and analytic characterizations on $\mathbb{R}$ built **purely on the Transfer Principle** (without unfolding hyperreals into sequences or ultrafilters):
 
-### 3.2. `HyperrealTransfer/Shen.lean` — Нестандартный анализ по Шеню (§ 5.7, ~330 строк, 0 `sorry`)
-Формальные доказательства теорем и задач из § 5.7 учебника Верещагина и Шеня:
-
-* **Арифметика монад и стандартная часть (с. 213–215):**
-  * `IsFinite`, `Infinitesimal`, отношение бесконечной близости `≈ₕ` (`InfClose`), монада точки `monad`.
-  * Симметричность (`InfClose.symm`), транзитивность (`InfClose.trans`), единственность стандартной части (`std_eq_of_infClose`) и **Теорема 79** (`exists_stdPart` — существование стандартной части через супремум левого класса $L = \{r \in \mathbb{R} \mid r \le x\}$). Это единственное место в проекте, где используется аксиома полноты $\mathbb{R}$.
-  * Согласование образа множества `hyperSet_image : hyperSet (f '' M) = hyperExt f '' hyperSet M`, доказанное через `transfer_iff₁`.
-* **Топологические критерии (с. 218–220):**
-  * **Теорема 83 (`isBounded_iff_forall_isFinite`):** $M \subseteq \mathbb{R}$ ограничено $\iff$ все элементы $^*M$ конечны (через перенос в бесконечно большое $\omega$).
-  * **Теорема 86 (`isOpen_iff_monad`):** $M \subseteq \mathbb{R}$ открыто $\iff$ $^*M$ содержит монаду каждой своей точки (через `transfer_pos_exists` в бесконечно малое $\varepsilon = 1/n$).
-  * **Следствие из Теоремы 86 (`isClosed_iff_infClose`):** критерий замкнутости переходом к дополнениям.
-  * **Теорема 87 (`isCompact_iff_nearstandard`):** $M \subseteq \mathbb{R}$ компактно $\iff$ каждый элемент $^*M$ бесконечно близок к некоторому элементу $M$.
-* **Непрерывность, равномерная непрерывность и теоремы анализа (с. 221–222):**
-  * **Задача 193 (`continuousWithinAt_iff_infClose`):** критерий непрерывности функции на множестве $M$.
-  * **Следствие из Теоремы 88 (`continuousAt_iff`):** критерий непрерывности в точке (выведен при `M = Set.univ`).
-  * **Теорема 89 (`uniformContinuousOn_iff_infClose`):** критерий равномерной непрерывности ($x \approx_h y \implies {}^*f(x) \approx_h {}^*f(y)$ на $^*M$).
-  * **Следствие из Теоремы 89 (`uniformContinuousOn_of_compact`):** теорема Гейне — Кантора о равномерной непрерывности функции на компакте.
-  * **Теорема 90 (`exists_zero_of_continuousOn_Icc`):** теорема Больцано — Коши о промежуточном значении через перенос разбиения отрезка (`exists_grid_part` $\to$ `exists_infinitesimal_sign_change`).
-  * **Теорема 91 (`continuousOn_compact_isBounded`):** ограниченность непрерывной функции на компакте.
+* **Monad Arithmetic & Standard Part:**
+  * `IsFinite`, `Infinitesimal`, the infinitely close relation `≈ₕ` (`InfClose`), and `monad`.
+  * Equivalence properties of `≈ₕ` (`InfClose.refl`, `InfClose.symm`, `InfClose.trans`), uniqueness of standard parts (`std_eq_of_infClose`), and **Existence of Standard Part** (`exists_stdPart`, constructed via the supremum `sSup` of the lower cut $\{r \in \mathbb{R} \mid r \le x\}$).
+  * Nonstandard set identities: `hyperSet_univ`, `hyperSet_compl`, and `hyperSet_image : hyperSet (f '' M) = hyperExt f '' hyperSet M`.
+* **Topological Characterizations:**
+  * `isBounded_iff_forall_isFinite`: $M \subseteq \mathbb{R}$ is bounded iff every element of ${}^*M$ is finite (via transfer to the infinite hyperreal $\omega$).
+  * `isOpen_iff_monad`: $M \subseteq \mathbb{R}$ is open iff ${}^*M$ contains the monad of every $m \in M$ (via `transfer_pos_exists` at $\varepsilon$).
+  * `isClosed_iff_infClose`: $M \subseteq \mathbb{R}$ is closed iff every standard real infinitely close to an element of ${}^*M$ lies in $M$.
+  * `isCompact_iff_nearstandard`: $M \subseteq \mathbb{R}$ is compact iff every element of ${}^*M$ is infinitely close to some $y \in M$.
+* **Continuity & Classical Theorems:**
+  * `continuousWithinAt_iff_infClose` & `continuousAt_iff_infClose`: Nonstandard characterizations of continuity.
+  * `uniformContinuousOn_iff_infClose`: Nonstandard characterization of uniform continuity ($x \approx_h y \implies {}^*f(x) \approx_h {}^*f(y)$ on ${}^*M$).
+  * `uniformContinuousOn_of_compact`: **Heine–Cantor theorem** via nonstandard analysis.
+  * `exists_zero_of_continuousOn_Icc`: **Bolzano's Intermediate Value Theorem** via transfer of finite interval partitions (`exists_grid_part` $\to$ `exists_infinitesimal_sign_change`).
+  * `isBounded_image_of_compact`: **Extreme Value Boundedness Theorem** (continuous images of compact subsets of $\mathbb{R}$ are bounded).
 
 ---
 
-## 4. Технические трудности и инженерные компромиссы формализации
+## 3. Key Design Decisions & Formalization Notes
 
-При переходе от неформального текста учебника к формальному доказательству в Lean 4 возник ряд характерных сложностей:
-
-1. **Модельная зависимость (`ofSeq_surjective`) vs абстрактное расширение:**
-   В учебнике Шеня (с. 210–211) поле ${}^*\mathbb{R}$ рассматривается как *произвольное* элементарное расширение $\mathbb{R}$. В `mathlib4` тип `Hyperreal` зафиксирован как конкретная ультрастепень `Germ (hyperfilter ℕ) ℝ`. С одной стороны, это сразу даёт канонические бесконечно большие ($\omega = [0, 1, 2, \dots]$) и бесконечно малые ($\varepsilon = [1, 1/2, 1/3, \dots]$) элементы. С другой стороны, в ряде лемм (например, при работе с 4 переменными $\varepsilon, \delta, u, v$ в `transfer_uniform_eps_delta`) прямой спуск к последовательностям через `ofSeq_surjective` оказался существенно компактнее, чем кодирование 4-местных формул в `FullRealLang`.
-2. **Ограничение по арности формул без метапрограммирования:**
-   На бумаге принцип переноса применяется в одну строчку независимо от числа кванторов. В Lean 4 без написания отдельного тактического парсера каждый предикат приходится упаковывать в вектор `Fin n → ℝ`, кодировать формулу через индексы де Брёйна (`&0` — внутренняя переменная, `&1` — внешняя) и раскручивать `Realize` через зависимый `@Fin.snoc` и `Sum.elim`. Поэтому в `Transfer.lean` выделены комбинаторы для 1–2 переменных, а более громоздкие оценки сведены к последовательностям.
-3. **Неявный вывод типов в лямбдах (`Function expected at v`):**
-   При передаче предиката `fun v => P (v 0)` напрямую в `Relations.boundedFormula₁` унификатор Lean не выводит тип $v : \mathrm{Fin}\,1 \to \mathbb{R}$, пока тип отношения не зафиксирован явной локальной аннотацией `let R : FullRealLang.Relations 1 := ...`.
-4. **Непрозрачность `ℝ*` и `Germ.map₂` для тактики `rw`:**
-   Раскрытие кванторов через `Quotient.inductionOn` меняет тип терма с `ℝ*` на `Quotient ...`, а разность `ofSeq sL - ofSeq sR` сворачивается в бета-нередуцированный `Quotient.liftOn₂`, внутри которого `rw` перестаёт находить подвыражения без явного `change` и `ofSeq_surjective`.
-5. **Особенности арифметических тактик (`linarith`, `positivity`, `nlinarith`):**
-   Для `linarith` выражения `↑(-r)` и `-↑r` не отождествляются без `push_cast`, цель вида `a ≤ a + d` не закрывается через `positivity`, а из `f a * f a ≤ 0` тактика `nlinarith` не выводит противоречие без явного `mul_self_pos`.
-6. **Отличия API `mathlib4` от `mathlib3`:**
-   В актуальном `mathlib4` отсутствуют `Hyperreal.st`, `Hyperreal.IsSt` и `Hyperreal.isSt_of_bounds` из `mathlib3`. Стандартную часть пришлось строить напрямую через супремум левого класса (`sSup`), а неравенства с $\omega$ и $\varepsilon$ сводить к `ofSeq_lt_ofSeq` и `epsilon_lt_of_pos`.
+1. **Strict Encapsulation of Model Dependence (`ofSeq` vs. Pure Transfer):**
+   In textbook presentations (e.g., [1, 2]), ${}^*\mathbb{R}$ is treated as an arbitrary elementary extension of $\mathbb{R}$, whereas `mathlib4` defines `Hyperreal` concretely as `Germ (hyperfilter ℕ) ℝ`. To keep downstream analysis proofs model-independent, sequence unfolding (`ofSeq_surjective`) is strictly isolated inside `Transfer.lean` to prove the homomorphism lemmas `hyperRel_*` and `hyperFun_*`. Every proof in `Topology.lean` uses only `transfer_*` and `simp_transfer`.
+2. **Arbitrary-Arity Formula Closure (`closeAll` + `Fin.snoc`):**
+   To support predicates of arbitrary arity without per-arity boilerplate, `Transfer.lean` defines inductive universal closure `closeAll` over de Bruijn indices alongside `Fin.init` / `Fin.snoc` tuple decomposition, yielding uniform `transfer_all`, `transfer_all_ex`, and `transfer_all_ex₂` theorems.
+3. **Transfer Automation (`simp_transfer`):**
+   Unfolding `BoundedFormula.Realize` and `Fin` vector projections manually at every transfer step is verbose. The `simp_transfer` macro bundles all `hyperRel` / `hyperFun` homomorphisms with `Matrix.cons_val_*` reductions, collapsing typical transfer steps into a single tactic call.
+4. **Quotient Opacity & Arithmetic Tactics:**
+   Inside `Transfer.lean`, operations on `ℝ*` unfold into beta-unreduced `Quotient.liftOn₂` and `Quotient.finChoice` terms, requiring explicit `change` and `Quotient.finChoice_eq` steps before rewriting. Additionally, `exists_stdPart` constructs the standard part directly via `sSup` since `mathlib3`'s `Hyperreal.st` is not present in `mathlib4`.
 
 ---
 
-## 5. Сборка и проверка
-
-Проект собирается стандартной системой сборки **Lean 4 / Lake** (требуется установленный `elan` и кэш `mathlib4`):
+## 4. Building & Verification
 
 ```bash
 lake exe cache get
 lake build
 ```
 
-Для быстрой изолированной проверки отдельных модулей:
+To check individual modules in isolation:
 
 ```bash
+lake env lean HyperrealTransfer/Germ.lean
 lake env lean HyperrealTransfer/Transfer.lean
-lake env lean HyperrealTransfer/Shen.lean
+lake env lean HyperrealTransfer/Topology.lean
 ```
 
 ---
 
-## Литература
+## References
 
-1. **Н. К. Верещагин, А. Шень.** *Лекции по математической логике и теории алгоритмов. Часть 2. Языки и исчисления.* — 4-е изд., испр. — М.: МЦНМО, 2012. (§ 5.6 «Ультрафильтры и компактность», § 5.7 «Нестандартный анализ»).
-2. **mathlib4**: Mathlib.Analysis.Real.Hyperreal, Mathlib.ModelTheory.Ultraproducts.
+1. **N. K. Vereshchagin, A. Shen.** *Lectures on Mathematical Logic and the Theory of Algorithms. Part 2. Languages and Calculi.* — 4th ed. — MCCME, Moscow, 2012 (§ 5.6 "Ultrafilters and Compactness", § 5.7 "Nonstandard Analysis").
+2. **A. Robinson.** *Non-standard Analysis.* — North-Holland Publishing Co., Amsterdam, 1966.
+3. **mathlib4**: `Mathlib.Analysis.Real.Hyperreal`, `Mathlib.ModelTheory.Ultraproducts`.
+
+---
+
+*This formalization originated as a final project for the [Formal Verification in Mathematics](https://github.com/smirnov-in/lean-ium-fall-2026) course at the Independent University of Moscow (IUM), Fall 2026.*
